@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex">
+<title>DressJet Shop: product order</title>
+<style>
+*{box-sizing:border-box}body{margin:0;font:15px -apple-system,Segoe UI,Roboto,sans-serif;background:#f4f4f2;color:#111}
+header{position:sticky;top:0;z-index:5;background:#111;color:#fff;padding:10px 14px;display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+header h1{font-size:16px;margin:0;flex:1;min-width:150px}
+button{font:inherit;border:0;border-radius:8px;padding:9px 14px;background:#fff;color:#111;cursor:pointer}
+button.pri{background:#2d7ff9;color:#fff}button:disabled{opacity:.45}
+#msg{padding:10px 14px;background:#fff7d6;font-size:14px}#msg.ok{background:#dff5e1}#msg.err{background:#fde0e0}
+#bar{padding:10px 14px;display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+#bar input{flex:1;min-width:160px;padding:9px;border:1px solid #ccc;border-radius:8px;font:inherit}
+#grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px;padding:0 14px 90px}
+.card{background:#fff;border-radius:10px;overflow:hidden;position:relative;box-shadow:0 1px 3px #0002}
+.card img{width:100%;aspect-ratio:3/4;object-fit:cover;display:block;background:#ddd;pointer-events:none}
+.card .t{padding:6px 8px 2px;font-size:13px;line-height:1.25;height:3.1em;overflow:hidden}
+.card .n{position:absolute;top:6px;left:6px;background:#111c;color:#fff;border-radius:6px;padding:2px 7px;font-size:12px}
+.card .new{position:absolute;top:6px;right:6px;background:#2d7ff9;color:#fff;border-radius:6px;padding:2px 7px;font-size:11px}
+.card .acts{display:flex;gap:4px;padding:4px 6px 8px}.card .acts button{flex:1;padding:6px 2px;font-size:12px;background:#eee}
+.card.hid{opacity:.45}.card.hid .hidtag{display:block}.hidtag{display:none;position:absolute;top:40%;left:0;right:0;text-align:center;font-weight:700;color:#fff;background:#000a;padding:4px}
+.card.dragging{opacity:.3}.drag{cursor:grab;touch-action:none}
+#modal{display:none;position:fixed;inset:0;background:#000a;z-index:10;align-items:flex-start;justify-content:center;padding:20px}
+#modal .box{background:#fff;border-radius:12px;max-width:560px;width:100%;max-height:90vh;display:flex;flex-direction:column}
+#modal .hd{padding:12px;border-bottom:1px solid #eee;display:flex;flex-direction:column;gap:8px}
+#modal input[type=text]{padding:9px;border:1px solid #ccc;border-radius:8px;font:inherit}
+#list{overflow:auto;padding:6px}.row{display:flex;gap:10px;align-items:center;padding:6px;border-radius:8px;cursor:pointer}.row:hover{background:#eef}.row img{width:44px;height:58px;object-fit:cover;border-radius:4px}
+#login{padding:40px 20px;text-align:center}
+</style></head><body>
+<header><h1>DressJet Shop: product order</h1><span id="who"></span><button id="in">Sign in with Google</button><button id="out" style="display:none">Sign out</button></header>
+<div id="msg">Loading products...</div>
+<div id="login" style="display:none">Sign in with the DressJet owner Google account to change the order. Anyone else is blocked by the database rules.</div>
+<div id="bar" style="display:none"><input id="q" placeholder="Filter by name (drag works with no filter)"><button id="reset">Newest first</button><button id="save" class="pri" disabled>Save order</button></div>
+<div id="grid"></div>
+<div id="modal"><div class="box"><div class="hd"><b id="mt">Replace</b><input type="text" id="mq" placeholder="Search products"><label><input type="checkbox" id="mh"> Hide the old product (default: it moves to the bottom)</label><button id="mc">Cancel</button></div><div id="list"></div></div></div>
+<script src="https://cdn.jsdelivr.net/npm/sortablejs@1.15.2/Sortable.min.js"></script>
+<script type="module">
+import {initializeApp} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
+import {getAuth,GoogleAuthProvider,signInWithPopup,onAuthStateChanged,signOut} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
+import {getFirestore,doc,getDoc,setDoc,serverTimestamp} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+const app=initializeApp({apiKey:"AIzaSyAkBpvx0wL7DqYpD1Gb9skYbR-a2CqcMrQ",authDomain:"dressjet-shop.firebaseapp.com",projectId:"dressjet-shop"});
+const auth=getAuth(app),db=getFirestore(app),ref=doc(db,"config","homeOrder");
+const $=id=>document.getElementById(id);
+const msg=(t,c="")=>{$("msg").textContent=t;$("msg").className=c;$("msg").style.display=t?"block":"none"};
+let products=[],byH={},order=[],hidden=new Set(),dirty=false,newSet=new Set(),user=null,sortable;
+const esc=s=>s.replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const img=p=>(p.images&&p.images[0]?p.images[0].src.replace(/(\.[a-z]+)(\?|$)/i,"_300x$1$2"):"");
+async function loadProducts(){
+  const r=await fetch("https://dressjet.com/products.json?limit=250");const j=await r.json();
+  products=j.products.filter(p=>p.images&&p.images.length);byH={};products.forEach(p=>byH[p.handle]=p);
+}
+// Same rule as the app: products not in the saved list sit on top (newest first), the saved list follows.
+function arrange(saved){
+  const inList=new Set(saved);
+  const fresh=products.filter(p=>!inList.has(p.handle)).sort((a,b)=>b.created_at.localeCompare(a.created_at));
+  newSet=new Set(saved.length?fresh.map(p=>p.handle):[]);
+  return [...fresh.map(p=>p.handle),...saved.filter(h=>byH[h])];
+}
+async function loadOrder(){
+  let saved=[];hidden=new Set();
+  try{const s=await getDoc(ref);if(s.exists()){saved=s.data().order||[];hidden=new Set(s.data().hidden||[])}}catch(e){msg("Could not read the saved order: "+e.message,"err")}
+  order=arrange(saved);
+  if(!saved.length)order=products.slice().sort((a,b)=>b.created_at.localeCompare(a.created_at)).map(p=>p.handle);
+  dirty=false;render();
+}
+function render(){
+  const f=$("q").value.trim().toLowerCase();
+  $("grid").innerHTML=order.map((h,i)=>{const p=byH[h];if(f&&!p.title.toLowerCase().includes(f))return"";
+   return `<div class="card ${hidden.has(h)?"hid":""}" data-h="${h}"><div class="drag"><img src="${img(p)}" loading="lazy"><span class="n">${i+1}</span>${newSet.has(h)?'<span class="new">NEW</span>':""}<div class="hidtag">HIDDEN</div><div class="t">${esc(p.title)}</div></div><div class="acts"><button data-a="top">Top</button><button data-a="rep">Replace</button><button data-a="hide">${hidden.has(h)?"Show":"Hide"}</button></div></div>`}).join("");
+  $("save").disabled=!dirty||!user;
+  if(sortable)sortable.destroy();
+  sortable=Sortable.create($("grid"),{handle:".drag",animation:150,disabled:!!f||!user,delay:120,delayOnTouchOnly:true,onEnd(){
+    order=[...$("grid").children].map(c=>c.dataset.h);dirty=true;render()}});
+}
+$("grid").onclick=e=>{const b=e.target.closest("button");if(!b||!user)return;const h=b.closest(".card").dataset.h,a=b.dataset.a;
+  if(a==="top"){order=[h,...order.filter(x=>x!==h)];dirty=true;render();window.scrollTo(0,0)}
+  if(a==="hide"){hidden.has(h)?hidden.delete(h):hidden.add(h);dirty=true;render()}
+  if(a==="rep")openReplace(h)};
+let repH=null;
+function openReplace(h){repH=h;$("mt").textContent="Replace position "+(order.indexOf(h)+1)+": "+byH[h].title;$("mq").value="";$("mh").checked=false;$("modal").style.display="flex";fillList()}
+function fillList(){const f=$("mq").value.trim().toLowerCase();
+  $("list").innerHTML=order.filter(h=>h!==repH&&(!f||byH[h].title.toLowerCase().includes(f))).map(h=>`<div class="row" data-h="${h}"><img src="${img(byH[h])}"><span>${esc(byH[h].title)}</span></div>`).join("")}
+$("mq").oninput=fillList;$("mc").onclick=()=>$("modal").style.display="none";
+$("list").onclick=e=>{const r=e.target.closest(".row");if(!r)return;const n=r.dataset.h,o=repH;
+  const idx=order.indexOf(o);order=order.filter(x=>x!==n&&x!==o);order.splice(Math.min(idx,order.length),0,n);
+  if($("mh").checked)hidden.add(o);order=order.filter(x=>x!==o);order.push(o);hidden.delete(n);
+  dirty=true;$("modal").style.display="none";render()};
+$("q").oninput=render;
+$("reset").onclick=()=>{if(!confirm("Reset to newest first? (Save to apply)"))return;order=products.slice().sort((a,b)=>b.created_at.localeCompare(a.created_at)).map(p=>p.handle);hidden=new Set();newSet=new Set();dirty=true;render()};
+$("save").onclick=async()=>{$("save").disabled=true;msg("Saving...");
+  try{await setDoc(ref,{order,hidden:[...hidden],updatedAt:serverTimestamp(),updatedBy:user.email});dirty=false;newSet=new Set();msg("Saved. The app picks it up on its next open or refresh.","ok");render()}
+  catch(e){msg("Save failed: "+e.message,"err");$("save").disabled=false}};
+$("in").onclick=()=>signInWithPopup(auth,new GoogleAuthProvider()).catch(e=>msg("Sign-in failed: "+e.message,"err"));
+$("out").onclick=()=>signOut(auth);
+window.onbeforeunload=()=>dirty?"Unsaved changes":undefined;
+onAuthStateChanged(auth,u=>{user=u;$("in").style.display=u?"none":"";$("out").style.display=u?"":"none";$("who").textContent=u?u.email:"";
+  $("login").style.display=u?"none":"block";$("bar").style.display=u?"flex":"none";$("grid").style.display=u?"grid":"none";
+  if(u&&products.length)loadOrder()});
+try{await loadProducts();msg(user?"":"")}catch(e){msg("Could not load products: "+e.message,"err")}
+if(user)loadOrder();
+</script></body></html>
