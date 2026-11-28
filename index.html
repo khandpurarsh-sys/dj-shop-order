@@ -120,7 +120,7 @@ const paise=p=>Math.round((parseFloat(p)||0)*100);
 const inr=p=>{if(isNaN(parseFloat(p)))return"\u20B9\u2014";const t=paise(p),w=Math.floor(t/100),r=t%100;return r?"\u20B9"+group(w)+"."+String(r).padStart(2,"0"):"\u20B9"+group(w)};
 const priceLabel=p=>{const u=[...new Set(p.variants.map(v=>v.price).filter(x=>String(x).trim()))];if(u.length<=1)return inr(u[0]||"");return"From "+inr(u.reduce((a,b)=>paise(a)<=paise(b)?a:b))};
 const outer=p=>/jacket|coat|sherling|shearling|trench|parka/.test((p.type+" "+p.handle).toLowerCase());
-const feedOrdered=l=>[...l.filter(outer),...l.filter(p=>!outer(p))];
+const feedOrdered=l=>(haveSaved||edit)?l:[...l.filter(outer),...l.filter(p=>!outer(p))];
 const sized=(u,w)=>u.startsWith("https://cdn.shopify.com/")?u+(u.includes("?")?"&":"?")+"width="+w:u;
 const flatURL=h=>FLAT[h]?RAW+"/"+FLAT[h]:null;
 const newest=(a,b)=>b.created_at<a.created_at?-1:b.created_at>a.created_at?1:0;
@@ -160,7 +160,7 @@ function render(){
     const seq=[...$("feed").querySelectorAll(".card")].map(c=>c.dataset.h);const s=new Set(seq);
     order=[...seq,...order.filter(x=>!s.has(x))];dirty=true;
     const fo=feedOrdered(seq.map(x=>byH[x])).map(p=>p.handle);
-    if(fo.join()!==seq.join())msg("Jackets and coats always lead the app feed, so that product snapped back.","");else msg("");
+    if(fo.join()!==seq.join())msg("","");else msg("");
     render()}});
   bindTracks()}
 function bindTracks(){document.querySelectorAll(".track").forEach(t=>{const d=t.parentNode.querySelectorAll(".dots i");if(!d.length)return;
@@ -185,7 +185,11 @@ $("list").onclick=e=>{const r=e.target.closest(".row");if(!r)return;const n=r.da
   dirty=true;$("modal").style.display="none";render()};
 $("reset").onclick=()=>{if(!confirm("Reset to newest first? (Save to apply)"))return;order=products.slice().sort(newest).map(p=>p.handle);hidden=new Set();newSet=new Set();dirty=true;render()};
 $("save").onclick=async()=>{$("save").disabled=true;msg("Saving...");
-  try{await setDoc(ref,{order,hidden:[...hidden],updatedAt:serverTimestamp(),updatedBy:user.email});dirty=false;newSet=new Set();msg("Saved. The app picks it up on its next open or refresh.","ok");render()}
+  try{await setDoc(ref,{order,hidden:[...hidden],updatedAt:serverTimestamp(),updatedBy:user.email});
+    const chk=await getDoc(ref,{source:"server"}),d=chk.data()||{};
+    if(!chk.exists()||(d.order||[]).join()!==order.join()||(d.hidden||[]).join()!==[...hidden].join())throw new Error("it did not read back the same, please press Save again");
+    dirty=false;newSet=new Set();haveSaved=true;const t=new Date().toLocaleTimeString([],{hour:"numeric",minute:"2-digit"});
+    msg("Saved to the app at "+t+": "+order.filter(x=>byH[x]).length+" products, "+hidden.size+" hidden. The app shows this exact order the next time it is opened.","ok");render()}
   catch(e){msg("Save failed: "+e.message,"err");$("save").disabled=false}};
 $("mode").onclick=()=>{edit=!edit;msg("");render()};
 $("in").onclick=()=>signInWithPopup(auth,new GoogleAuthProvider()).catch(e=>msg("Sign-in failed: "+e.message,"err"));
