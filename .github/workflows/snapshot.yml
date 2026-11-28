@@ -1,0 +1,58 @@
+name: catalog-snapshot
+on:
+  schedule:
+    - cron: '*/15 * * * *'
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/snapshot.yml'
+permissions:
+  contents: write
+jobs:
+  snap:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build data/products.json from the public dressjet.com catalog
+        run: |
+          mkdir -p data
+          python3 - <<'PY'
+          import json, urllib.request, datetime
+          def get(u):
+              r = urllib.request.Request(u, headers={'Accept': 'application/json', 'User-Agent': 'dj-order-snapshot'})
+              return json.load(urllib.request.urlopen(r, timeout=30))
+          j = get('https://dressjet.com/products.json?limit=250')['products']
+          out = []
+          for p in j:
+              imgs = [i['src'] for i in p['images'] if i.get('src')]
+              if not imgs:
+                  try:
+                      js = get('https://dressjet.com/products/%s.js' % p['handle'])
+                      for m in js.get('media', []):
+                          s = (m.get('preview_image') or {}).get('src')
+                          if s:
+                              imgs = ['https:' + s if s.startswith('//') else s]
+                              break
+                  except Exception as e:
+                      print('poster miss', p['handle'], e)
+              out.append({'handle': p['handle'], 'title': p['title'], 'type': p['product_type'],
+                          'created_at': p['created_at'], 'images': imgs,
+                          'variants': [{'id': v['id'], 'title': v['title'], 'price': v['price'],
+                                        'available': v.get('available', True)} for v in p['variants']]})
+          if len(out) < 20:
+              raise SystemExit('catalog looks too small, keeping the old snapshot')
+          old = None
+          try:
+              old = json.load(open('data/products.json'))['products']
+          except Exception:
+              pass
+          if old != out:
+              json.dump({'generated': datetime.datetime.utcnow().isoformat() + 'Z', 'products': out},
+                        open('data/products.json', 'w'), separators=(',', ':'))
+          PY
+      - name: Commit if changed
+        run: |
+          git config user.name "dj-order-bot"
+          git config user.email "dj-order-bot@users.noreply.github.com"
+          git add data/products.json
+          git diff --cached --quiet || git commit -m "catalog snapshot" && git push
